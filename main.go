@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"flag"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"time"
 )
 
@@ -25,6 +27,40 @@ func findCommand(name string, path []string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("command %q not found in path: %+v", name, path)
+}
+
+func findFile(name string, path []string) (string, error) {
+	for _, dir := range path {
+		p := filepath.Join(dir, name)
+		info, err := os.Stat(p)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return "", err
+		}
+		if !info.IsDir() {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("file %q not found in path: %+v", name, path)
+}
+
+func findDir(name string, path []string) (string, error) {
+	for _, dir := range path {
+		p := filepath.Join(dir, name)
+		info, err := os.Stat(p)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return "", err
+		}
+		if info.IsDir() {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("dir %q not found in path: %+v", name, path)
 }
 
 func checkUser(name string) error {
@@ -55,7 +91,7 @@ type lendoParam struct {
 }
 
 func lendoRun(ctx context.Context, args []string) error {
-	if err := verifyPreconditionCommands(); err != nil {
+	if err := verifyPrecondLendo(); err != nil {
 		return err
 	}
 
@@ -93,19 +129,47 @@ func lendoRun(ctx context.Context, args []string) error {
 }
 
 var (
+	sudoersFile string
+	sudoersDir  string
+
 	sudoCmd   string
 	visudoCmd string
 )
 
-// verifyPreconditionCommands verifies that `sudo` and `visudo` are present.
-func verifyPreconditionCommands() error {
+// verifyPrecondLendo verifies preconditions to run "lendo"
+func verifyPrecondLendo() error {
 	var err error
+
+	// Check paths of sudoers and sudoers.d
+	sudoersPath := []string{"/etc", "/usr/local/etc"}
+	sudoersDir, err = findDir("sudoers.d", sudoersPath)
+	if err != nil {
+		return err
+	}
+	sudoersFile, err = findFile("sudoers", sudoersPath)
+	if err != nil {
+		return err
+	}
+
+	// Check sudoers and sudoers.d are in same dir.
+	if filepath.Dir(sudoersDir) != filepath.Dir(sudoersFile) {
+		return fmt.Errorf("sudoers.d (%s) and sudoers (%s) are expected to be in same dir", sudoersDir, sudoersFile)
+	}
+
+	// Check sudoers contains `includedir {sudoers.d} path
+	if err := sudoersIncludeDir(sudoersFile, sudoersDir); err != nil {
+		return err
+	}
+
+	// Check "sudo" command path
 	sudoCmd, err = findCommand("sudo", []string{
 		"/usr/bin", "/usr/local/bin",
 	})
 	if err != nil {
 		return err
 	}
+
+	// Check "visudo" command path
 	visudoCmd, err = findCommand("visudo", []string{
 		"/usr/sbin", "/usr/local/sbin",
 	})
@@ -115,7 +179,29 @@ func verifyPreconditionCommands() error {
 	return nil
 }
 
+func sudoersIncludeDir(name, dir string) error {
+	rx, err := regexp.Compile(`^[@#]includedir\s+` + regexp.QuoteMeta(dir) + `/?\s*$`)
+	if err != nil {
+		return err
+	}
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		if rx.Match(scanner.Bytes()) {
+			return nil
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return err
+	}
+	return fmt.Errorf("%s does not have \"@includedir %s\", lendo won't work", name, dir)
+}
+
 func lendo(ctx context.Context, param lendoParam) error {
-	// TODO:
+	// TODO: implement lendo
 	return nil
 }
