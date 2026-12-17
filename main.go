@@ -12,7 +12,7 @@ import (
 )
 
 func main() {
-	if err := run(); err != nil {
+	if err := lendoRun(context.Background(), os.Args[1:]); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -47,9 +47,6 @@ func checkCommand(command string) error {
 }
 
 type lendoParam struct {
-	sudoCmd   string
-	visudoCmd string
-
 	user    string
 	command string
 	runas   string
@@ -57,34 +54,23 @@ type lendoParam struct {
 	timeout time.Duration
 }
 
-func run() error {
+func lendoRun(ctx context.Context, args []string) error {
+	if err := verifyPreconditionCommands(); err != nil {
+		return err
+	}
+
 	var param lendoParam
 
-	// Verify that `sudo` and `visudo` are present.
-	sudoCmd, err := findCommand("sudo", []string{
-		"/usr/bin", "/usr/local/bin",
-	})
-	if err != nil {
-		return err
-	}
-	param.sudoCmd = sudoCmd
-	visudoCmd, err := findCommand("visudo", []string{
-		"/usr/sbin", "/usr/local/sbin",
-	})
-	if err != nil {
-		return err
-	}
-	param.visudoCmd = visudoCmd
-
 	// Parse flags and arguments
-	flag.StringVar(&param.runas, "runas", "root", `user run as`)
-	flag.IntVar(&param.limit, "limit", 1, `limit count allowing run`)
-	flag.DurationVar(&param.timeout, "timeout", 10*time.Second, `timeout to permit`)
-	flag.Parse()
-	if flag.NArg() < 2 {
+	fs := flag.NewFlagSet("lendo", flag.ExitOnError)
+	fs.StringVar(&param.runas, "runas", "root", `user run as`)
+	fs.IntVar(&param.limit, "limit", 1, `limit count allowing run`)
+	fs.DurationVar(&param.timeout, "timeout", 100*time.Second, `timeout to permit`)
+	fs.Parse(args)
+	if fs.NArg() < 2 {
 		return fmt.Errorf("required 2 args: {target-user} {command-path}")
 	}
-	param.user, param.command = flag.Arg(0), flag.Arg(1)
+	param.user, param.command = fs.Arg(0), fs.Arg(1)
 
 	// Check parameters
 	if err := checkUser(param.user); err != nil {
@@ -103,10 +89,33 @@ func run() error {
 		log.Printf("WARN: timeout is too short: %s", param.timeout)
 	}
 
-	return lendoRun(context.Background(), param)
+	return lendo(ctx, param)
 }
 
-func lendoRun(ctx context.Context, param lendoParam) error {
+var (
+	sudoCmd   string
+	visudoCmd string
+)
+
+// verifyPreconditionCommands verifies that `sudo` and `visudo` are present.
+func verifyPreconditionCommands() error {
+	var err error
+	sudoCmd, err = findCommand("sudo", []string{
+		"/usr/bin", "/usr/local/bin",
+	})
+	if err != nil {
+		return err
+	}
+	visudoCmd, err = findCommand("visudo", []string{
+		"/usr/sbin", "/usr/local/sbin",
+	})
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+func lendo(ctx context.Context, param lendoParam) error {
 	// TODO:
 	return nil
 }

@@ -20,7 +20,7 @@
 The CLI is designed so that a human reading the command can grasp its intent naturally, while tools that generate commands (such as AI agents or wrappers) can construct it cleanly.
 
 ```text
-lendo <target-user> <command-path> [-runas <user>] [-limit <count>] [-timeout <duration>]
+lendo [-runas <user>] [-limit <count>] [-timeout <duration>] <target-user> <command-path>
 ```
 
 ### Required Arguments (Positional)

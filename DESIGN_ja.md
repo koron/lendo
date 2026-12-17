@@ -21,8 +21,7 @@
 人間がコマンドラインを読んで意図を素直に把握でき、かつコマンドを生成する側（AI やラッパー等）も迷わず組み立てられることを重視する。
 
 ```text
-lendo <target-user> <command-path> [-runas <user>] [-limit <count>] [-timeout <duration>]
-
+lendo [-runas <user>] [-limit <count>] [-timeout <duration>] <target-user> <command-path>
 ```
 
 ### 必須引数（位置引数）
