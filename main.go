@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"syscall"
 	"time"
 )
@@ -136,12 +138,22 @@ func lendoRun(ctx context.Context, args []string) error {
 	return lendo(ctx, param)
 }
 
+type monitorType int
+
+const (
+	monitorTypeAuthlog monitorType = iota + 1
+	monitorTypeJournald
+)
+
 var (
 	sudoersFile string
 	sudoersDir  string
 
 	sudoCmd   string
 	visudoCmd string
+
+	monitor       monitorType = monitorTypeAuthlog
+	journalctlCmd string
 )
 
 // verifyPrecondLendo verifies preconditions to run "lendo"
@@ -184,6 +196,15 @@ func verifyPrecondLendo() error {
 	if err != nil {
 		return err
 	}
+
+	if runtime.GOOS == "linux" {
+		journalctlCmd, err = findCommand("journalctl", []string{"/usr/bin"})
+		if err != nil {
+			return err
+		}
+		monitor = monitorTypeJournald
+	}
+
 	return nil
 }
 
@@ -286,6 +307,15 @@ func installSudoers(src, dst string) error {
 }
 
 func monitorSudoLog(ctx context.Context, param lendoParam, ch chan<- error) {
+	switch monitor {
+	case monitorTypeAuthlog:
+		monitorAuthlog(ctx, param, ch)
+	case monitorTypeJournald:
+		monitorJournald(ctx, param, ch)
+	}
+}
+
+func monitorAuthlog(ctx context.Context, param lendoParam, ch chan<- error) {
 	rx, err := regexp.Compile(fmt.Sprintf(`\bsudo\b.*:\s*%s\s*:.* ; USER=%s ; COMMAND=%s(?:\s*|$)`,
 		regexp.QuoteMeta(param.user), regexp.QuoteMeta(param.runas), regexp.QuoteMeta(param.command)))
 	if err != nil {
@@ -341,6 +371,84 @@ func monitorSudoLog(ctx context.Context, param lendoParam, ch chan<- error) {
 					}
 				}
 				buf.Reset()
+			}
+		}
+	}
+}
+
+type journalRecord struct {
+	Comm    string `json:"_COMM"`
+	Message string `json:"MESSAGE"`
+}
+
+func monitorJournald(ctx context.Context, param lendoParam, ch chan<- error) {
+	rx, err := regexp.Compile(fmt.Sprintf(`%s :.* ; USER=%s ; COMMAND=%s(?:\s*|$)`,
+		regexp.QuoteMeta(param.user), regexp.QuoteMeta(param.runas), regexp.QuoteMeta(param.command)))
+	if err != nil {
+		ch <- err
+		return
+	}
+
+	ctx2, cancel := context.WithCancel(ctx)
+	cmd := exec.CommandContext(ctx2, journalctlCmd, "-n", "0", "-f", "-o", "json", "_COMM=sudo")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		cancel()
+		ch <- err
+		return
+	}
+	if err := cmd.Start(); err != nil {
+		cancel()
+		ch <- err
+		return
+	}
+	defer func() {
+		cancel()
+		cmd.Wait()
+	}()
+
+	reader := bufio.NewReader(stdout)
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+
+	// Terminate once the number of `sudo` executions reaches the limit
+	var count int
+	buf := &bytes.Buffer{}
+	for {
+		select {
+		case <-ctx.Done():
+			ch <- nil
+			return
+
+		case <-ticker.C:
+			for {
+				line, err := reader.ReadBytes('\n')
+				if len(line) > 0 {
+					buf.Write(line)
+				}
+				if err != nil {
+					if errors.Is(err, io.EOF) {
+						// Save unterminated line to buf
+						break
+					}
+					ch <- err
+					return
+				}
+
+				var record journalRecord
+				if err := json.Unmarshal(buf.Bytes(), &record); err != nil {
+					ch <- err
+					return
+				}
+				buf.Reset()
+
+				if record.Comm == "sudo" && rx.MatchString(record.Message) {
+					count++
+					if count >= param.limit {
+						ch <- nil
+						return
+					}
+				}
 			}
 		}
 	}
