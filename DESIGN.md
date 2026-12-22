@@ -58,7 +58,7 @@ Writing the temporary rule, monitoring execution, and removing the rule are all 
 
     * Remove the temporary rule and exit as soon as either the `-limit` execution count is reached or `-timeout` elapses (whichever comes first).
     * Also remove the temporary rule during process shutdown (including signal handling or interruption).
-    * Account for expiration tracking or cleanup to recover leftover files if the process is abruptly terminated (e.g., `SIGKILL` or reboot).
+    * Account for cleanup to recover leftover files if the process is abruptly terminated (e.g., `SIGKILL` or reboot).
 
 ---
 
