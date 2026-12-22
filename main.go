@@ -231,6 +231,10 @@ func sudoersIncludeDir(name, dir string) error {
 }
 
 func lendo(ctx context.Context, param lendoParam) error {
+	if err := cleanupStaleSudoers(sudoersDir); err != nil {
+		return fmt.Errorf("fatal error on cleaning stale sudoers: %w", err)
+	}
+
 	tmpName := filepath.Join(sudoersDir, fmt.Sprintf(".lendo-%d", os.Getpid()))
 	sudoersName := filepath.Join(sudoersDir, fmt.Sprintf("lendo-%d", os.Getpid()))
 
@@ -274,6 +278,46 @@ func lendo(ctx context.Context, param lendoParam) error {
 	}
 
 	return nil
+}
+
+func cleanupStaleSudoers(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		pid, ok := extractPid(entry.Name())
+		if !ok {
+			continue
+		}
+		proc, err := os.FindProcess(pid)
+		if err != nil {
+			continue
+		}
+		err = proc.Signal(syscall.Signal(0))
+		if err == nil || (!errors.Is(err, os.ErrProcessDone) && !errors.Is(err, syscall.ESRCH)) {
+			continue
+		}
+		name := filepath.Join(dir, entry.Name())
+		if err := os.Remove(name); err != nil {
+			log.Printf("WARN: failed to delete stale sudoers: %q: %s", name, err)
+		}
+	}
+	return nil
+}
+
+func extractPid(name string) (int, bool) {
+	var pid int
+	if n, err := fmt.Sscanf(name, "lendo-%d", &pid); err == nil && n == 1 {
+		return pid, true
+	}
+	if n, err := fmt.Sscanf(name, ".lendo-%d", &pid); err == nil && n == 1 {
+		return pid, true
+	}
+	return 0, false
 }
 
 func generateTemporalSudoers(param lendoParam, name string) error {
