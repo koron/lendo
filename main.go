@@ -7,14 +7,19 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
+	"os/signal"
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"syscall"
 	"time"
 )
 
 func main() {
-	if err := lendoRun(context.Background(), os.Args[1:]); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := lendoRun(ctx, os.Args[1:]); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -151,7 +156,7 @@ func verifyPrecondLendo() error {
 		return err
 	}
 
-	// Check sudoers and sudoers.d are in same dir.
+	// Check sudoers and sudoers.d are in same dir
 	if filepath.Dir(sudoersDir) != filepath.Dir(sudoersFile) {
 		return fmt.Errorf("sudoers.d (%s) and sudoers (%s) are expected to be in same dir", sudoersDir, sudoersFile)
 	}
@@ -202,6 +207,88 @@ func sudoersIncludeDir(name, dir string) error {
 }
 
 func lendo(ctx context.Context, param lendoParam) error {
-	// TODO: implement lendo
+	tmpName := filepath.Join(sudoersDir, fmt.Sprintf(".lendo-%d", os.Getpid()))
+	sudoersName := filepath.Join(sudoersDir, fmt.Sprintf("lendo-%d", os.Getpid()))
+
+	// Generate a sudoers file as temporal
+	if err := generateTemporalSudoers(param, tmpName); err != nil {
+		return fmt.Errorf("failed to generate temporal sudoers: %w", err)
+	}
+
+	// Check the temporal sudoers file
+	if err := checkSudoers(ctx, tmpName); err != nil {
+		os.Remove(tmpName)
+		return fmt.Errorf("failed to check temporal sudoers: %w", err)
+	}
+
+	// Monitor sudo's log file for limit
+	ctx2, cancel := context.WithTimeout(ctx, param.timeout)
+	defer cancel()
+	ch := make(chan error, 1)
+	go monitorSudoLog(ctx2, param, ch)
+
+	// Move/Install the file to sudoersDir
+	if err := installSudoers(tmpName, sudoersName); err != nil {
+		os.Remove(tmpName)
+		return fmt.Errorf("failed to install sudoers: %w", err)
+	}
+
+	// Remove the file at the end of the function
+	defer func() {
+		err := os.Remove(sudoersName)
+		if err != nil {
+			log.Printf("WARN: failed to remove the sudoers file, try to remove it manually: %q: %s", sudoersName, err)
+		}
+	}()
+
+	select {
+	case err := <-ch:
+		if err != nil {
+			return fmt.Errorf("failed to monitoring sudo log: %w", err)
+		}
+	case <-ctx2.Done():
+	}
+
 	return nil
+}
+
+func generateTemporalSudoers(param lendoParam, name string) error {
+	tmpfile, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|os.O_EXCL, 0440)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(tmpfile, "%s ALL=(%s) NOPASSWD: %s\n", param.user, param.runas, param.command)
+	if err != nil {
+		tmpfile.Close()
+		os.Remove(name)
+		return err
+	}
+	if err := tmpfile.Close(); err != nil {
+		os.Remove(name)
+		return err
+	}
+	return nil
+}
+
+func checkSudoers(ctx context.Context, name string) error {
+	cmd := exec.CommandContext(ctx, visudoCmd, "-cqf", name)
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("sudoers syntax error: %w", err)
+	}
+	return nil
+}
+
+func installSudoers(src, dst string) error {
+	return os.Rename(src, dst)
+}
+
+func monitorSudoLog(ctx context.Context, param lendoParam, ch chan error) {
+	// TODO: Terminate once the number of `sudo` executions reaches the limit
+	for {
+		select {
+		case <-ctx.Done():
+			ch <- nil
+			return
+		}
+	}
 }
