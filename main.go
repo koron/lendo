@@ -2,9 +2,12 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -282,13 +285,63 @@ func installSudoers(src, dst string) error {
 	return os.Rename(src, dst)
 }
 
-func monitorSudoLog(ctx context.Context, param lendoParam, ch chan error) {
-	// TODO: Terminate once the number of `sudo` executions reaches the limit
+func monitorSudoLog(ctx context.Context, param lendoParam, ch chan<- error) {
+	rx, err := regexp.Compile(fmt.Sprintf(`\bsudo\b.*:\s*%s\s*:.* ; USER=%s ; COMMAND=%s(?:\s*|$)`,
+		regexp.QuoteMeta(param.user), regexp.QuoteMeta(param.runas), regexp.QuoteMeta(param.command)))
+	if err != nil {
+		ch <- err
+		return
+	}
+
+	authlog := "/var/log/auth.log"
+	f, err := os.Open(authlog)
+	if err != nil {
+		ch <- err
+		return
+	}
+	defer f.Close()
+	if _, err := f.Seek(0, io.SeekEnd); err != nil {
+		ch <- err
+		return
+	}
+
+	reader := bufio.NewReader(f)
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+
+	// Terminate once the number of `sudo` executions reaches the limit
+	var count int
+	buf := &bytes.Buffer{}
 	for {
 		select {
 		case <-ctx.Done():
 			ch <- nil
 			return
+
+		case <-ticker.C:
+			for {
+				line, err := reader.ReadBytes('\n')
+				if len(line) > 0 {
+					buf.Write(line)
+				}
+				if err != nil {
+					if errors.Is(err, io.EOF) {
+						// Save unterminated line to buf
+						break
+					}
+					ch <- err
+					return
+				}
+
+				if rx.Match(buf.Bytes()) {
+					count++
+					if count >= param.limit {
+						ch <- nil
+						return
+					}
+				}
+				buf.Reset()
+			}
 		}
 	}
 }
